@@ -20,14 +20,18 @@ def parse_contract(text):
 
 def task_command(payload):
     """Send only trusted source and JSON. No supplied file is executed or imported."""
-    files=['measure.py','render_evidence.py','calculate_package.py']
+    files=['reactions.py','basis.py','footprint.py','sheet_audit.py','loadpath.py','measure.py','render_evidence.py','calculate_package.py']
     commands=['import sys, types, json']
     for name in files:
         code=Path(__file__).with_name(name).read_text()
         module=name[:-3]
         commands.append("m=types.ModuleType(%r);sys.modules[m.__name__]=m;exec(compile(%r,%r,'exec'),vars(m))"%(module,code,name))
     commands.append('m.run(json.loads(%r))'%json.dumps(payload,allow_nan=False))
-    return 'python3 -IB -c '+shlex.quote('\n'.join(commands))
+    # Keep the isolated command below the Linux per-argument limit.
+    import base64,zlib
+    bundle=base64.b64encode(zlib.compress('\n'.join(commands).encode(),9))
+    return 'python3 -IB -c '+shlex.quote(
+        "import base64,zlib;exec(zlib.decompress(base64.b64decode(%r)))"%bundle)
 
 async def prepare(session,review):
     config=parse_contract(session.instruction)
@@ -49,4 +53,7 @@ async def prepare(session,review):
     await review.register(plan)
     review.written.add(archive)
     summary['reopened']=[row['status'] for row in await review.audit()]
+    # Only the automatically generated output is eligible for integrity recovery.
+    if not summary.get('missing') and sorted(summary.get('files', [])) == sorted(config['requested']):
+        review.remember_package(archive)
     return summary

@@ -25,7 +25,7 @@ def emit(**result):
     print(json.dumps(result,ensure_ascii=True,allow_nan=False))
 
 def run(spec):
-    import measure
+    import measure, sheet_audit
     import render_evidence
     root=choose_root(spec['root'])
     if not root or not re.fullmatch(r'output/[\w.-]+\.zip',spec['target'],re.I):
@@ -51,7 +51,8 @@ def run(spec):
               not (staging/name).is_symlink() and (staging/name).stat().st_size>0]
         if not good or not any(Path(f).suffix.lower() in ('.pdf','.md') for f in good):
             return emit(created=False,status='No measurement report generated',checks=result)
-        archive=Path(tmp)/'package.zip'
+        gaps=sheet_audit.audit(staging)
+        archive=Path(tmp)/'package.zip' 
         with ZipFile(archive,'x',ZIP_DEFLATED) as out:
             for name in good:
                 out.write(staging/name,name)
@@ -63,4 +64,7 @@ def run(spec):
         raise ValueError('Changed after writing')
     emit(created=True,archive=str(path),status='Partial calculations. Review and complete independently.',
          files=good,missing=sorted(set(members)-set(good)),panels=len(evidence.get('panels',[])),
-         extrema=len(evidence.get('peaks',[])),findings=[str(t)[:260] for t in evidence.get('notes',[])[:7]])
+         extrema=len(evidence.get('peaks',[])),applied_loads=len(evidence.get('loads',[])),
+         resultants=len(evidence.get('resultants',[])),
+         missing_inputs=evidence.get('missing',[])[:12],workbook_review=gaps,
+         findings=[str(t)[:230] for t in evidence.get('notes',[])[:2]])

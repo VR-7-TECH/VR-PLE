@@ -79,6 +79,18 @@ def _report(data, groups):
         yield "h", "Evidence and source notes"
         for note in notes:
             yield "p", note
+    if data.get("basis"):
+        yield "h", "Applied wind basis"
+        yield "t", (data["basis"], [("item","item",1.8),("value","value",1.3),("source","source",3)])
+    if data.get("loads"):
+        yield "h", "ASD line loads at the deck"
+        yield "p", "These applied loads do not give the resisting reactions. The pressure cases below use a common inward-positive sign convention."
+        yield "t", (data["loads"], [("scenario","Case",1),("line","Line",1),("line_load_plf","Applied load (plf)",1.8)])
+    if data.get("resultants"):
+        yield "h", "Applied plan resultants about model origin"
+        yield "p", "Positive inward line loads. Counterclockwise torque is positive. Support reactions are separate."
+        yield "t", (data["resultants"], [("scenario","Case",1), ("fx_kip","Fx (kip)",1),
+                    ("fy_kip","Fy (kip)",1), ("mz_kip_ft","Mz (kip-ft)",1.2), ("residual","Residual",1.2)])
     if panels:
         yield "h", "Panel geometry"
         areas = [p["gross_area_ft2"] for p in panels if "gross_area_ft2" in p]
@@ -235,17 +247,30 @@ def _xlsx(path, template, groups):
                     continue
                 if not header:
                     at,header = i,labels
-                if any(_field(s) in fields for fields in _FIELDS for s in labels):
+                recognized = {_field(s) for s in labels} & set.union(*_FIELDS)
+                if recognized or sum(bool(s) for s in labels) >= 2:
                     at,header = i,labels
-                    break
-                if len([s for s in labels if s]) >= 2:
                     break
             if not header:
                 continue
             keys = [_field(s) for s in header]
             matches = [len(set(keys) & fields) for fields in _FIELDS]
+            # A line can own many panels. Repeating a panel's line on each
+            # row of an unrelated scenario schedule would imply a false join.
+            if (set(keys) & _FIELDS[0]) == {"line"}:
+                matches[0] = 0
             best = max(matches)
             rows = groups[matches.index(best)] if best and matches.count(best)==1 else []
+            load_fields = ("scenario", "line", "line_load_plf")
+            if all(keys.count(k) == 1 for k in load_fields):
+                rows = []
+                for item in (groups[3] or []) if len(groups) > 3 else []:
+                    if not isinstance(item, dict):
+                        continue
+                    scenario, line = (_text(item.get(k)) for k in load_fields[:2])
+                    load = _num(item.get("line_load_plf"))
+                    if scenario and line and load is not None:
+                        rows.append(dict(scenario=scenario, line=line, line_load_plf=load))
             ws.freeze_panes = "A"+str(at+1)
             ws.row_dimensions[at].height = 32
             for j,(name,key) in enumerate(zip(header,keys),1):
@@ -351,7 +376,7 @@ def render(dst: Path, templates: Path, requested: list[str], data: dict):
         ext = path.suffix.lower()
         try:
             if ext == ".xlsx":
-                result[name] = _xlsx(path,templates/(path.stem+"_template.xlsx"),groups)
+                result[name] = _xlsx(path,templates/(path.stem+"_template.xlsx"),groups+[data.get("loads",[])])
             elif ext == ".dxf":
                 result[name] = _dxf(path,groups[0])
             elif len(blocks)==2:

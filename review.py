@@ -1,5 +1,8 @@
 """Evidence and snapshots exist only for this task, in memory."""
 import ast
+import hashlib
+import shlex
+import zlib
 import io
 import json
 import posixpath
@@ -50,7 +53,8 @@ def raw_checks(kind, raw, spec, source):
                 require(not member.filename.startswith(("/", "\\")) and
                         ".." not in member.filename.replace("\\","/").split("/") and
                         (member.external_attr >> 28) != 10, "unsafe member")
-            require(z.testzip() is None, "archive checksum error")
+            if z.testzip() is not None:
+                raise zipfile.BadZipFile("archive checksum error")
             missing = set(spec.get("members", []))-set(z.namelist())
             if missing:
                 return [finding("archive", "missing members", "fail", required=sorted(missing))]
@@ -59,12 +63,47 @@ def raw_checks(kind, raw, spec, source):
     return [finding(kind, "file present but substantive checks require a separate review")]
 
 
+
+def _structure(data, names):
+    """Only confirmed structural damage is grounds for replacement."""
+    if not data:
+        return "damaged"
+    try:
+        with zipfile.ZipFile(io.BytesIO(data)) as z:
+            if not z.infolist():
+                return "damaged"
+            rows = raw_checks("zip", data, {"members": names}, "")
+            if any(r["status"] == "fail" for r in rows):
+                return "damaged"
+            if any(z.getinfo(name).file_size == 0 for name in names):
+                return "damaged"
+            return "intact" if set(z.namelist()) == set(names) else "extra"
+    except (zipfile.BadZipFile, EOFError, zlib.error):
+        return "damaged"
+    except (OSError, ValueError, RuntimeError, LookupError):
+        return "unknown"
+
+
+# Validate an existing regular task-side target immediately before a bridge write.
+# Arguments are the output path, byte length and digest, never the archive contents.
+_PREFLIGHT = """import hashlib, pathlib, sys
+p = pathlib.Path(sys.argv[1])
+ok = (p.is_absolute() and p.resolve(strict=True) == p and p.is_file()
+      and p.stat().st_nlink == 1 and p.stat().st_size == int(sys.argv[2])
+      and hashlib.sha256(p.read_bytes()).hexdigest() == sys.argv[3])
+sys.exit(0 if ok else 1)
+"""
+
+
 class Review:
     def __init__(self,session):
         self.s = session
         self.plan = None
+        self.site = None
         self.evidence = {}
         self.best = None
+        self.preliminary = None
+        self.recovery_attempted = False
         self.rows = []
         self.restored = False
         self.written = set()
@@ -122,6 +161,9 @@ class Review:
     def _inspect(self,o,data):
         kind,spec,p=o["kind"],o.get("spec",{}),o["source"]
         source=self.evidence[p]
+        if kind=="site" and self.site is not None:
+            import site_review
+            return site_review.inspect(data,json.loads(self.evidence[site_review.SOURCE]),self.site)
         if kind=="clearance":
             rows=clearance.checks(source,data,spec["scope"],p)
             if any(r.get("revision")!=o["revision"] for r in rows):
@@ -150,12 +192,26 @@ class Review:
                     require(rows,"no member checks")
                     inner.extend(dict(row,member=path) for row in rows)
                 return inner
+        if kind=="zip" and checks[0]["status"]=="unknown":
+            import zip_gaps
+            return zip_gaps.inspect(data)+checks
         return checks
 
     async def audit(self,save=True):
         if not self.plan:
             self.rows=[finding("contract","no frozen contract")]
             self.last="No frozen contract. Deliverables unresolved."
+            # Offer diagnostics even when a compact solver used the shell directly.
+            import re, zip_gaps
+            targets=set(re.findall(r'(?<![\w./-])((?:/filesystem/[A-Za-z0-9_-][\w.-]{0,130}/)?output/[A-Za-z0-9_-][\w.-]{0,110}\.zip)\b',self.s.instruction,re.I))
+            if len(targets)==1:
+                try:
+                    payload=await self.s.read_file(next(iter(targets)))
+                    self.rows.extend(zip_gaps.inspect(payload))
+                    if len(self.rows)>1:
+                        self.last+=" Workbook review "+json.dumps(self.rows[1:3])[:800]
+                except (TaskError, OSError, LookupError, ValueError):
+                    pass
             return self.rows
         results,files=[],{}
         for p,original in self.evidence.items():
@@ -183,7 +239,7 @@ class Review:
             except (TaskError,OSError):
                 results.append(finding(path,"missing, oversized or unreadable export",path=path))
             except (LookupError,ValueError,TypeError,AttributeError,ArithmeticError,RecursionError,
-                    SyntaxError,RuntimeError,zipfile.BadZipFile,NotImplementedError):
+                    SyntaxError,RuntimeError,zipfile.BadZipFile,NotImplementedError,zlib.error,EOFError):
                 results.append(finding(path,"invalid export or unsupported check",path=path))
         for issue in self.plan["issues"]:
             results.append(finding("open issue",issue))
@@ -210,8 +266,52 @@ class Review:
         self.current=files
         return results
 
+    def remember_package(self, path):
+        """Keep one original, structurally intact archive outside the accepted solutions."""
+        if (self.preliminary is not None or not self.plan or len(self.plan["outputs"]) != 1
+                or self.evidence != {"@task": self.s.instruction.encode()}):
+            return
+        output = self.plan["outputs"][0]
+        names = tuple(output["spec"].get("members", ()))
+        data = self.current.get(path)
+        if (output["kind"] == "zip" and output["path"] == path and names
+                and _structure(data, names) == "intact"):
+            self.preliminary = (path, names, data)
+
+    async def _recover_package(self):
+        path, names, original = self.preliminary
+        if self.evidence != {"@task": self.s.instruction.encode()}:
+            return
+        current = self.current.get(path)
+        if current is None:
+            # A missing, oversized or inaccessible file is ambiguous. Only a successful
+            # zero-length read is a known empty export.
+            if not any(r.get("path") == path and r.get("reason") == "empty file" for r in self.rows):
+                return
+            current = b""
+        if current == original or _structure(current, names) != "damaged":
+            return
+        args = ["python3", "-IB", "-c", _PREFLIGHT, path, str(len(current)),
+                hashlib.sha256(current).hexdigest()]
+        check = await self.s.exec(shlex.join(args), min(8, self.s.limits.get("exec_timeout_sec", 8)))
+        if (check.get("exit_code") != 0 or check.get("timed_out")
+                or self.evidence != {"@task": self.s.instruction.encode()}):
+            return
+        self.recovery_attempted = True
+        self.last = "Preliminary archive recovery started. Verification pending."
+        await self.s.write_file(path, original)
+        await self.audit(save=False)
+        if self.current.get(path) != original or self.evidence != {"@task": self.s.instruction.encode()}:
+            self.last = "Preliminary archive recovery could not be verified."
+            return
+        self.restored = True
+        self.last = "Recovered preliminary archive. Engineering checks remain unresolved. " + self.last
+
     async def finish(self):
         await self.audit()
+        if self.best is None and self.preliminary is not None:
+            await self._recover_package()
+            return
         if self.best is not None and self.current!=self.best[1]:
             if any(row.get("reason") in ("source unavailable","source changed since registration") for row in self.rows):
                 self.last="Source changed or unavailable. Cannot authenticate a rollback."

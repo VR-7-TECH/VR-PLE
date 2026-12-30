@@ -409,4 +409,22 @@ def measure(project: Path) -> dict:
                 notes.append(str(exc)+'. Equilibrium unresolved.')
     else:
         notes.append(f'{len(tables)} supported coefficient tables. No unique source.')
-    return dict(notes=notes,panels=panels,peaks=peaks,register=register)
+    report=dict(notes=notes,panels=panels,peaks=peaks,register=register)
+    if panels:
+        import footprint
+        outline=footprint.footprint(panels)
+        if outline:
+            report['footprint']=outline
+            notes.append(outline['method']+f" Gross plan area {outline['area_ft2']:.4f} ft², perimeter {outline['perimeter_ft']:.4f} ft, inside corners {len(outline['concave'])}. Roof coverage and openings require separate review.")
+    if panels and peaks:
+        import basis
+        try:
+            basis.enrich(project,panels,grid,report)
+        except (ValueError,ArithmeticError,LookupError,TypeError,OSError) as exc:
+            report.setdefault('missing',[]).append('integration')
+            notes.append('Wind integration unresolved. Check input coverage and units.')
+        if report.get('loads'):
+            import loadpath
+            loadpath.enrich(report)
+            notes[:]=[n for n in notes if not n.startswith('Dimensionless directional load surrogate')]
+    return report

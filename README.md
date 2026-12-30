@@ -1,45 +1,51 @@
-# VR-PLE
+# VR-PLE | Does the file still pass after the repair?
 
-An experimental agent for [Physical-Engineering’s Last Exam](https://www.kaggle.com/competitions/physical-engineerings-last-exam). It reopens its deliverables to check them against recorded evidence. The aim is to catch mistakes a model can overlook when it reviews its own explanation.
+An agent for [Physical-Engineering’s Last Exam](https://www.kaggle.com/competitions/physical-engineerings-last-exam). A file that passed yesterday can fail after today's edit. VR-PLE saves the evidence for each check, reads the written file back and can restore an earlier version when a later edit breaks the design.
 
-## How it works
+## What this release demonstrates
 
-The official evaluator starts `serve.py` and sends a task over a WebSocket. The agent works through the evaluator’s file, shell and application interfaces. The model sees a project inventory, instructions and evidence from its tools. It can register a contract of paths, source references, units and limits.
+The included [manifest](artifacts/manifest.json) records one locally graded development task, `data-center-site-model`. The automatic grader returned **1.0 out of 1.0**. Two local Qwen3 4B profiles produced identical 9,314-byte IFC files. Only the Instruct export is included. With the other 28 tasks missing, the implied development mean would be **0.03448** if regrading agrees. The organizers grade the submissions independently.
 
-The controller freezes registered sources in memory and reopens each output. It can return a shortfall and dependent checks to the model, stop on repeated findings and restore a verified copy if a later edit fails. This requires all registered checks to pass. An unknown or missing property stays unresolved.
+The [generated final message](artifacts/data-center-site-model/final_message.md) overstates the evidence. It claims minimum cost and unqualified compliance. The program evaluated a finite set of layouts against an interpretation of the brief. The score establishes neither a global optimum nor engineering approval. The generated message remains unedited to preserve the original capture.
 
-| Component | Role |
-| --- | --- |
-| `serve.py`, `taskbridge.py` | WebSocket session, tool transport, usage reporting and cancellation |
-| `gateway.py`, `harness.py` | Single model endpoint, budget limits and review loop |
-| `review.py`, `inspectors.py` | Evidence checks, snapshots, geometry, workbook and memo inspection |
-| `numeric.py`, `clearance.py` | Units, coupled bounds and revision checks |
-| `package_review.py`, `calculate_package.py` | Parse multi-file instructions, prepare an early archive and verify its contents |
-| `measure.py`, `render_evidence.py` | Compute quantities from engineering files and produce reports, drawings and schedules |
+| Local model | Input tokens | Output tokens | Agent seconds | Site score |
+| --- | ---: | ---: | ---: | ---: |
+| Qwen3 4B Instruct | 1,253 | 243 | 323 | 1.0 |
+| Qwen3 4B | 1,255 | 768 | 516 | 1.0 |
 
-### Early calculations
+The planner produced the file before requesting model feedback. When the site passed the local checks, the compact model profile could critique the draft without editing it. This distinction matters when interpreting the model comparison. Neither solver used a paid API.
 
-For supported projects with an explicitly requested ZIP and an enumerated list of files, the agent can prepare partial deliverables before waiting for a long inference call. The task-side worker uses the project and templates in that task. It reads a subset of millimetre IFC wall geometry, checks station spans against profiles and can compute directional coefficient peaks while preserving ties. The equal-weight equilibrium check uses artificial supports solely to test arithmetic. It cannot establish design loads.
+## Following a file through the agent
 
-The renderer requires the relevant task-side libraries, including openpyxl, ezdxf and ReportLab. It creates fresh workbook sheets from headers, fills supported quantities and leaves unsupported cells blank. It draws resolved geometry or labels schematic elevations. A ZIP integrity check says nothing about structural adequacy. The early archive path keeps substantive design verification open, so automatic rollback is unavailable on this path. A model may still leave a partial package.
+1. The evaluator starts [serve.py](serve.py). [taskbridge.py](taskbridge.py) handles the session, cancellation, task files and application calls. [gateway.py](gateway.py) tracks model requests and token use.
+2. [harness.py](harness.py) inventories available evidence and tools. A registered output identifies its destination, source, revision, scope, units and acceptance criteria.
+3. [review.py](review.py) snapshots registered sources, reopens the saved file, and checks for missing, changed or conflicting evidence. [inspectors.py](inspectors.py), [numeric.py](numeric.py) and [clearance.py](clearance.py) handle supported checks. A failed or unresolved check prevents the file from becoming an accepted snapshot.
+4. After a model edit, the agent may return concrete findings for repair. If a later result is worse, it can restore a previously accepted draft while the source evidence is still current. A separate recovery path protects an intact preliminary ZIP without promoting it to an accepted design.
 
-## Reproduction
+### Two-phase campus
 
-Use the [Google competition kit](https://github.com/google-research/ple/tree/40357c967e22240509792623c54ffd4a61e044d3) in a sibling directory. Only use the [development set](https://huggingface.co/datasets/google/physical-engineerings-last-exam) after obtaining authorized access. Keep all credentials, source data, logs and private traces outside this repository.
+[site_plan.py](site_plan.py) constructs layouts for a restricted type of rectangular parcel with southern access, an eastern power supply, two halls and supporting structures. It reads the program, costs and constraints from the task. It varies street position, building proportions, equipment order and utility placement. [site_checks.py](site_checks.py) checks access, geometry, sound, connections, drainage and route limits at both stages of construction. The search prioritizes violations, then margin and final weighted route length. The recorded run checked 1,450 complete proposals, 224 of which cleared the local checks.
 
-The competition manifest targets `google-cloud/claude-opus-5-5`. Local development used `openai-compatible/qwen3:4b` with Ollama on CPU and a private authenticated endpoint. The local manifest uses the kit's placeholder URL and requires a real `--model-base-url` override. For that CPU profile, the gateway caps requests at five and output at 768 tokens per request, with reasoning disabled. The sponsored profile retains up to 64 calls and 32,000 tokens per response. Both are subject to the 1.5 million cumulative token limit, the evaluator deadline and the six-hour harness ceiling. The evaluation manifest records the model used for each run. No sponsored-model score is claimed.
+[site_ifc.py](site_ifc.py) writes the model. [site_reopen.py](site_reopen.py) traces STEP relationships and compares the saved geometry to the selected design. The reader supports a limited IFC subset. Its exact byte comparison can reject an equivalent edit. The starter check can miss pre-existing objects. Use isolated benchmark copies only.
 
-Run from the kit root with this repository in `../VR-PLE`.
+### Engineering packages
 
-```sh
+[package_review.py](package_review.py) coordinates preliminary calculations and workbook checks. [loadpath.py](loadpath.py) compares applied forces and moments. [sheet_audit.py](sheet_audit.py) flags gaps such as a worksheet with headings but no data. These checks leave support reactions, capacity, detailing and design adequacy open. The [earlier wind release](https://github.com/VR-7-TECH/VR-PLE/commit/79237c50f88f1de37858ec5ed90b6b550ae92d22) scored zero locally. Its output belongs to that earlier code.
+
+## Reproduction and limits
+
+Use the [reference kit](https://github.com/google-research/ple/tree/40357c967e22240509792623c54ffd4a61e044d3) and its [setup guide](https://github.com/google-research/ple/blob/40357c967e22240509792623c54ffd4a61e044d3/README.md). From the kit checkout with the repository alongside it, the first two commands check configuration and files. The third runs the grader in Docker with authorized access to the development tasks.
+
+```bash
 uv run python -m kit validate ../VR-PLE
 uv run python -m kit artifacts ../VR-PLE
+uv run python eval/run.py --artifacts ../VR-PLE --tasks data-center-site-model
 ```
 
-The full `uv run python -m kit check ../VR-PLE` also requires Docker and a suitably configured model provider. Running it with a paid provider can incur charges. The artifact command requires a commit containing the evaluator's unpacked exports. Refer to the Kaggle writeup for evaluation coverage and limitations.
+The [competition configuration](submission.yaml) selects Claude Opus 5.5 via Google Cloud. The published kit can flag two differences from the captured local harness, the README and the model configuration. The 26 Python files match the measured source. The compact local profile used a maximum of five calls with up to 768 generated tokens per call. The competition profile allows tool-driven edits, up to 64 calls, 32,000 generated tokens per call and 1.5 million total tokens, subject to the evaluator deadline. Sponsored execution remains unmeasured. A full `uv run python -m kit check ../VR-PLE` requires a configured provider and can incur charges.
 
-## Scope and license
+For local reproduction, use an isolated copy and the kit's [local model instructions](https://github.com/google-research/ple/blob/40357c967e22240509792623c54ffd4a61e044d3/docs/local-models.md) with `openai-compatible/qwen3:4b-instruct` and an authenticated local Ollama endpoint. Keep private inputs, credentials and raw traces outside Git. The evaluator starts with a fresh task container. The agent does not consult stored outputs.
 
-For benchmark research only. Engineering calculations require appropriate professional review. No output certifies safety, compliance or readiness for construction.
+## Attribution
 
-Apache-2.0. Based on Google LLC's [minimal Python and Pi examples](https://github.com/google-research/ple/tree/5cf736f8b6e6f28eea71cae52de0c3bedaa88fa2/sample_submissions). Upstream copyright and license notices are retained. The bridge adapts diagnostics, and the agent implements its own tool definitions, review loop, budget controls and measurement routines.
+Apache-2.0. This project adapts Google LLC's [Python samples](https://github.com/google-research/ple/tree/40357c967e22240509792623c54ffd4a61e044d3/sample_submissions) and preserves upstream notices. This is benchmark research. It carries no professional sign-off.
